@@ -6,3 +6,5 @@ local.properties
 *.keystore
 
 supabase/.temp/
+
+app/src/staging/assets/config.js

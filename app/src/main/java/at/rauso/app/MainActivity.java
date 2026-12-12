@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
 
  private String authTarget(Intent intent) {
   Uri uri=intent==null?null:intent.getData();
-  if(uri==null||!"rauso".equals(uri.getScheme())||!"auth".equals(uri.getHost())||!"/callback".equals(uri.getPath()))return HOME;
+  if(uri==null||!BuildConfig.AUTH_SCHEME.equals(uri.getScheme())||!"auth".equals(uri.getHost())||!"/callback".equals(uri.getPath()))return HOME;
   StringBuilder url=new StringBuilder(HOME);
   String query=uri.getEncodedQuery();
   String fragment=uri.getEncodedFragment();
@@ -93,7 +93,7 @@ public class MainActivity extends Activity {
   WebViewAssetLoader loader=new WebViewAssetLoader.Builder().addPathHandler("/assets/",new WebViewAssetLoader.AssetsPathHandler(this)).build();
   web=new WebView(this);
   // Android shares text with apps chosen explicitly by the user.
-  web.addJavascriptInterface(new Object(){
+  if(!BuildConfig.STAGING)web.addJavascriptInterface(new Object(){
    @android.webkit.JavascriptInterface public void shareText(String text){shareInvite(text,"all");}
    @android.webkit.JavascriptInterface public void shareTo(String destination,String text){shareInvite(text,destination);}
   },"RAUSOShare");
@@ -123,7 +123,9 @@ public class MainActivity extends Activity {
    return insets;
   });
   WebSettings settings=web.getSettings();
-  settings.setGeolocationEnabled(true);
+  settings.setGeolocationEnabled(!BuildConfig.STAGING);
+  // Only the staging manifest permits cleartext, exclusively to the local test gateway.
+  if(BuildConfig.STAGING)settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
   settings.setJavaScriptEnabled(true);
   settings.setDomStorageEnabled(true);
   settings.setAllowFileAccess(false);
@@ -133,6 +135,7 @@ public class MainActivity extends Activity {
     Uri uri=request.getUrl();
     // Stay inside RAUSO for local assets and open external venues in the browser.
     if("https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getHost()))return false;
+    if(BuildConfig.STAGING)return true; // No dialler, external browser or sharing from test accounts.
     if(request.isForMainFrame() && ("tel:133".equals(uri.toString()) || "tel:112".equals(uri.toString()))){
      try{startActivity(new Intent(Intent.ACTION_DIAL,uri));}catch(ActivityNotFoundException ignored){}
      return true;
@@ -147,7 +150,29 @@ public class MainActivity extends Activity {
     applyWebSafeArea();
    }
    @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view,android.webkit.WebResourceRequest request){
-    return loader.shouldInterceptRequest(request.getUrl());
+    Uri url=request.getUrl();
+    android.webkit.WebResourceResponse asset=loader.shouldInterceptRequest(url);
+    if(!BuildConfig.STAGING)return asset;
+    if(asset!=null){
+     if(request.isForMainFrame()){
+      java.util.Map<String,String> headers=new java.util.HashMap<>();
+      if(asset.getResponseHeaders()!=null)headers.putAll(asset.getResponseHeaders());
+      headers.put("Content-Security-Policy",
+        "default-src 'none'; script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; "+
+        "style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' blob: data: http://127.0.0.1:54321; "+
+        "connect-src http://127.0.0.1:54321 ws://127.0.0.1:54321; font-src 'self'; base-uri 'none'; form-action 'none'");
+      asset.setResponseHeaders(headers);
+     }
+     return asset;
+    }
+    if("http".equals(url.getScheme()) && "127.0.0.1".equals(url.getHost()) &&
+       url.getPort()==54321 && !request.isForMainFrame() && url.getUserInfo()==null) return null;
+    if("GET".equals(request.getMethod()) && !request.isForMainFrame() &&
+       ("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js".equals(url.toString()) ||
+        "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js".equals(url.toString()) ||
+        "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css".equals(url.toString())))return null;
+    return new android.webkit.WebResourceResponse("text/plain","UTF-8",403,"RAUSO TEST local-only",
+      java.util.Collections.emptyMap(),new java.io.ByteArrayInputStream(new byte[0]));
    }
   });
   web.setWebChromeClient(new WebChromeClient(){

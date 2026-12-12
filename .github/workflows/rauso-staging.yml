@@ -1,0 +1,75 @@
+name: RAUSO TEST · Isolierte Abnahme
+on:
+  push:
+    branches: ['rauso/isolated-test-*']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: supabase/setup-cli@v1
+        with:
+          version: '3.6.0'
+      - name: Quellcode, SQL-Regressionen und Test-Konfiguration
+        run: |
+          set -euo pipefail
+          node scripts/check-ui.cjs
+          for test in tests/*.cjs; do node "$test"; done
+          npm --prefix scripts/db-test ci --no-audit --no-fund
+          node scripts/db-test/release-safety.cjs
+      - name: Wegwerf-Instanz mit synthetischen Konten, Auth und Storage
+        run: |
+          set -euo pipefail
+          stack="$(mktemp -d)"
+          export RAUSO_STACK_DIR="$stack"
+          trap 'cd "$RAUSO_STACK_DIR"; supabase stop --no-backup >/dev/null 2>&1 || true; rm -rf "$RAUSO_STACK_DIR"' EXIT
+          (
+            cd "$stack"
+            supabase init
+            mkdir -p supabase/migrations
+            cp "$GITHUB_WORKSPACE/scripts/staging/minimal-legacy-schema.sql" supabase/migrations/20260101000000_fixture_only.sql
+            cp "$GITHUB_WORKSPACE/supabase/migrations/20261212181456_rauso_release_safety.sql" supabase/migrations/
+            supabase start
+            supabase status -o json > config-local.json
+          )
+          export RAUSO_STAGE_PUBLIC_KEY="$(jq -er '.PUBLISHABLE_KEY // .ANON_KEY' "$stack/config-local.json")"
+          export RAUSO_TEST_SERVICE_KEY="$(jq -er '.SECRET_KEY // .SERVICE_ROLE_KEY' "$stack/config-local.json")"
+          echo "::add-mask::$RAUSO_TEST_SERVICE_KEY"
+          node scripts/staging/local-stack.cjs
+          unset RAUSO_TEST_SERVICE_KEY
+          node scripts/prepare-rauso-staging.cjs
+      - name: Nur Test-APK bauen
+        run: gradle --no-daemon :app:lintStaging :app:assembleStaging
+      - name: APK-Paket, Unterschrift und enthaltenen Endpunkt prüfen
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BUILD_TOOLS="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          APK=app/build/outputs/apk/staging/app-staging.apk
+          "$BUILD_TOOLS/apksigner" verify "$APK"
+          "$BUILD_TOOLS/aapt" dump badging "$APK" > /tmp/rauso-test-badging.txt
+          grep -E "^package: name='at\.rauso\.app\.staging' versionCode='58' versionName='3\.0\.7-test'" /tmp/rauso-test-badging.txt
+          grep -Fx "application-label:'RAUSO TEST'" /tmp/rauso-test-badging.txt
+          unzip -p "$APK" assets/config.js | cmp - app/src/staging/assets/config.js
+          mkdir -p dist
+          cp "$APK" dist/RAUSO-TEST-3.0.7.apk
+          (cd dist && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RAUSO-TEST-3.0.7-nur-lokal
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

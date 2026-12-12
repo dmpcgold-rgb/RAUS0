@@ -9,9 +9,14 @@ if (releaseSigning.any { it } && !releaseSigning.every { it }) {
 }
 
 android {
+ buildFeatures { buildConfig true }
  namespace 'at.rauso.app'
  compileSdk 36
- defaultConfig { applicationId 'at.rauso.app'; minSdk 26; targetSdk 36; versionCode 58; versionName '3.0.7' }
+ defaultConfig { applicationId 'at.rauso.app'; minSdk 26; targetSdk 36; versionCode 58; versionName '3.0.7'
+  manifestPlaceholders = [appLabel: 'RAUSO', authScheme: 'rauso']
+  buildConfigField 'boolean', 'STAGING', 'false'
+  buildConfigField 'String', 'AUTH_SCHEME', '"rauso"'
+ }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  if (releaseSigning.every { it }) {
   signingConfigs {
@@ -24,6 +29,14 @@ android {
   }
  }
  buildTypes {
+  staging {
+   initWith debug
+   applicationIdSuffix '.staging'
+   versionNameSuffix '-test'
+   manifestPlaceholders = [appLabel: 'RAUSO TEST', authScheme: 'rauso-staging']
+   buildConfigField 'boolean', 'STAGING', 'true'
+   buildConfigField 'String', 'AUTH_SCHEME', '"rauso-staging"'
+  }
   release {
    minifyEnabled false
    if (releaseSigning.every { it }) signingConfig signingConfigs.upload
@@ -31,3 +44,14 @@ android {
  }
 }
 dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+
+// A missing overlay must never fall back to the production config.js.
+tasks.configureEach { task ->
+ if (task.name == 'mergeStagingAssets') task.doFirst {
+  def f = file('src/staging/assets/config.js')
+  def pattern = $/window[.]ERLEBEN_CONFIG = Object[.]freeze[(][{]"stage":true,"supabaseUrl":"http://127[.]0[.]0[.]1:54321","supabasePublishableKey":"[A-Za-z0-9._-]{20,1100}"[}][)];/$
+  if (!f.isFile() || !(f.text.stripTrailing() ==~ pattern)) {
+   throw new GradleException('Missing or invalid loopback-only RAUSO TEST config.')
+  }
+ }
+}

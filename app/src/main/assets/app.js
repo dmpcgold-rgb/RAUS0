@@ -5,7 +5,16 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const config = window.ERLEBEN_CONFIG || {};
 const hasBackend = !!(config.supabaseUrl && config.supabasePublishableKey && window.supabase);
+const AUTH_CALLBACK = config.stage === true ? 'rauso-staging://auth/callback' : 'rauso://auth/callback';
 const api = hasBackend ? window.supabase.createClient(config.supabaseUrl,config.supabasePublishableKey) : null;
+if(config.stage === true){
+ document.title='RAUSO TEST';
+ const label=document.createElement('div');
+ label.setAttribute('role','status');
+ label.textContent='RAUSO TEST · Nur Testkonten · Kein Live-Server';
+ label.style.cssText='position:fixed;top:max(env(safe-area-inset-top),var(--rauso-native-top,0px));left:0;right:0;z-index:2147483647;pointer-events:none;background:#ffc22b;color:#171400;text-align:center;padding:3px;font:700 11px system-ui;';
+ document.body.append(label);
+}
 const STORE = 'rauso-v1-live';
 const safeLoad = () => {try{return JSON.parse(localStorage.getItem(STORE) || '{}')}catch{return {}}};
 const cache = safeLoad();
@@ -1378,7 +1387,7 @@ async function resendConfirmationEmail(){
  if(!email){toast('Bitte zuerst deine E-Mail-Adresse eintragen.');return}
  const button=$('resendConfirmation');button.disabled=true;
  try{
-  const {error}=await api.auth.resend({type:'signup',email,options:{emailRedirectTo:'rauso://auth/callback'}});
+  const {error}=await api.auth.resend({type:'signup',email,options:{emailRedirectTo:AUTH_CALLBACK}});
   if(error)throw error;
   toast('Falls das Konto noch unbestätigt ist, wurde eine neue E-Mail angefordert. Bitte auch Spam prüfen.');
  }catch(err){toast('Bestätigung konnte nicht angefordert werden: '+err.message)}
@@ -1390,7 +1399,7 @@ async function runAuth(signup){
  const birth=signup?$('signupBirth')?.value:'';
   const gender=signup?$('signupGender')?.value:'';
  if(signup&&!rausoValidDisplayName(name)){toast('Profilname verpflichtend: 2–40 Zeichen und kein Platzhalter.');$('signupName').focus();return}
- const options={emailRedirectTo:'rauso://auth/callback'};
+ const options={emailRedirectTo:AUTH_CALLBACK};
  if(signup&&rausoAge(birth)===null){toast('Bitte gültiges Geburtsdatum eintragen.');$('signupBirth').focus();return}
  if(signup&&!['mann','frau'].includes(gender)){toast('Bitte Mann oder Frau auswählen.');return}
   if(signup)options.data={display_name:name,birth_date:birth,gender};
