@@ -77,10 +77,15 @@ function mustVerify(action){
  }
  showAuth();toast('Für '+action+' ist eine Anmeldung erforderlich.');return false
 }
-function checkVehicle(){return mustVerify('Mitfahrgelegenheiten')}
+function rausoPublicMeetupOnly(visibility,rideRole){
+ return visibility==='public'&&rideRole==='none';
+}
 const transportMeta={auto:['🚗','Auto'],ubahn:['🚇','U-Bahn'],bus:['🚌','Bus'],zug:['🚆','Zug'],zufuss:['🚶','Zu Fuß']};
 const meetingMeta={kochen:'🍳 Kochen',basteln:'🎨 Basteln',backen:'🧁 Backen',spiele:'🎲 Spieleabend',kaffee:'☕ Kaffee & Plaudern',sonstiges:'🏡 Sonstiges'};
-function openSafetyReport(id){modal('🛡 Sicherheitsfall melden',`<div class="status-banner"><strong>Akute Gefahr? Sofort 133 (Polizei) oder 112 (Euronotruf) wählen.</strong> Diese Demo löst keinen Alarm aus und kontaktiert keinen Rettungsdienst.</div><p class="quiet">Melde einen Vorfall zu einem Treffen oder einer Fahrt. In der echten App wird die Meldung mit den vorhandenen Termin- und Teilnehmer-IDs verknüpft, nicht öffentlich angezeigt.</p><form id="incidentForm" class="stack"><div class="input-group"><label>Art des Vorfalls</label><select id="incidentType"><option value="danger">Bedrohung / Gefährdung</option><option value="missing">Person vermisst</option><option value="identity">Falsche Identität / Fahrzeug</option><option value="other">Sonstiger Vorfall</option></select></div><div class="input-group"><label>Beschreibung</label><textarea id="incidentText" minlength="10" maxlength="1500" placeholder="Was ist wann passiert?" required></textarea></div><button type="submit" class="primary-btn">Vorfall melden</button><a class="outline-btn" style="text-align:center;text-decoration:none" href="tel:133">📞 Polizei 133 anrufen</a></form><p class="helper-text">Kein Zugriff anderer Mitglieder auf Ausweise oder private Vorfalldaten. Nur autorisierte Stellen nach Prüfung einer rechtlichen Grundlage.</p>`);$('incidentForm').onsubmit=async e=>{e.preventDefault();if(!state.user){showAuth();return}const {error}=await api.from('incident_reports').insert({reporter_id:myId(),outing_id:id||null,kind:$('incidentType').value,description:$('incidentText').value.trim()});if(error){toast('Meldung konnte nicht gespeichert werden: '+error.message);return}closeModal();toast('Sicherheitsmeldung erfasst. Bei akuter Gefahr trotzdem 133 wählen.')}}
+function openSafetyReport(id){
+ const found=id?eventList().find(e=>String(e.id)===String(id)):null;
+ return rausoOpenReport(found&&found.author_id!==myId()?'outing':'incident',found&&found.author_id!==myId()?found.author_id:myId(),found?.id||null);
+}
 
 let toastTimeout;
 function toast(msg){$('toast').textContent=msg;$('toast').classList.add('visible');clearTimeout(toastTimeout);toastTimeout=setTimeout(()=>$('toast').classList.remove('visible'),3700)}
@@ -534,15 +539,17 @@ async function rausoLoadOutingChat(){
  if(!id||!target||!state.user)return;
  const e=eventList().find(x=>String(x.id)===id);
  if(!rausoCanOpenOutingChat(e)){target.textContent='Der Zugang zu diesem Gruppenchat ist nicht mehr freigegeben.';return}
+ const accountId=state.user.id;
  const {data,error}=await api.from('rauso_outing_messages').select('id,outing_id,sender_id,body,created_at')
   .eq('outing_id',id).order('created_at',{ascending:false}).limit(100);
- if(!$('rausoOutingChatMessages')||id!==rausoCurrentOutingChat)return;
+ if(!target.isConnected||$('rausoOutingChatMessages')!==target||id!==rausoCurrentOutingChat||accountId!==state.user?.id)return;
  if(error){target.textContent='Gruppenchat konnte nicht geladen werden: '+error.message;return}
- target.innerHTML=[...(data||[])].reverse().map(msg=>{
+ target.innerHTML=(data||[]).filter(msg=>!rausoIsBlocked(msg.sender_id)).reverse().map(msg=>{
   const mine=msg.sender_id===myId(),person=state.people.find(p=>p.id===msg.sender_id);
   const name=mine?'Du':msg.sender_id===e.author_id?e.author:(person?.display_name||'Mitglied');
-  return '<div class="bubble '+(mine?'mine':'')+'"><strong class="rauso-groupchat-author">'+esc(name)+'</strong><div>'+esc(msg.body)+'</div><small>'+esc(rausoMessageTime(msg.created_at))+'</small></div>';
- }).join('')||'<div class="quiet">Noch keine Nachrichten. Beginne die Planung.</div>';
+  return '<div class="bubble '+(mine?'mine':'')+'"><strong class="rauso-groupchat-author">'+esc(name)+'</strong><div>'+esc(msg.body)+'</div><small>'+esc(rausoMessageTime(msg.created_at))+ '</small>'+(!mine?'<button type="button" class="small-btn" data-report-message="'+esc(msg.id)+'">Melden</button>':'')+'</div>';
+ }).join('')||'<div class="quiet">Noch keine sichtbaren Nachrichten.</div>';
+ rausoWireMessageReports(target,data||[],'group_message');
  target.scrollTop=target.scrollHeight;
  if((data||[]).length)await rausoMarkGroupRead(id,data[0].created_at);
 }
@@ -832,10 +839,10 @@ async function reactOuting(id,type){
   buttons.forEach(b=>b.disabled=false);
  }
 }
-function createOuting(p,opts={}){if(!mustVerify('Treffen erstellen'))return;const place=p?.name||'';const category=opts.family?'familie':p?.category||'ausfluege';const future=new Date(Date.now()+86400000);future.setMinutes(future.getMinutes()-future.getTimezoneOffset());const planned=new Date('2026-10-24T18:00:00');const date=(Date.now()<planned.getTime()? '2026-10-24T18:00':future.toISOString().slice(0,16));
- modal('Treffen vorschlagen',`<form id="outingForm" class="stack"><div class="input-group"><label for="oTitle">Titel</label><input id="oTitle" required minlength="4" maxlength="100" placeholder="z. B. Gemeinsam kochen"></div><div class="input-group"><label for="oVisibility">Wo treffen wir uns?</label><select id="oVisibility"><option value="public">🌳 Draußen / öffentlicher Ort</option><option value="private" ${opts.private?'selected':''}>🏡 Privat zu Hause</option></select></div><div id="privateKind" class="input-group"><label for="oMeeting">Aktivität</label><select id="oMeeting">${Object.entries(meetingMeta).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></div><div class="input-group"><label for="oPlace">Treffpunkt / öffentliche Gegend (keine Privatadresse)</label><input id="oPlace" required minlength="2" maxlength="160" value="${esc(place)}" placeholder="z. B. Wiener Neustadt · Innenstadt"></div><div class="input-group"><label for="oDate">Datum und Uhrzeit</label><input id="oDate" type="datetime-local" required min="${future.toISOString().slice(0,16)}" value="${date}"></div><div class="input-group"><label>Altersangaben für Teilnehmer (optional)</label><div class="rauso-age-fields"><label>Mindestalter<input id="oMinAge" type="number" min="0" max="120" step="1" placeholder="Kein Minimum"></label><label>Höchstalter<input id="oMaxAge" type="number" min="0" max="120" step="1" placeholder="Kein Maximum"></label></div><small>Alter am Veranstaltungstag; beide Felder leer = keine Altersgrenze.</small></div><div class="input-group"><label for="oCat">Kategorie</label><select id="oCat">${Object.entries(cats).map(([key,x])=>`<option value="${key}" ${key===category?'selected':''}>${x.icon} ${esc(key)}</option>`).join('')}</select></div><label class="quiet"><input type="checkbox" id="oFamily" ${opts.family?'checked':''}> 👨‍👩‍👧 Für Familien geeignet</label><div class="section-head"><h2>So komme ich hin</h2></div><div class="transport-picks" role="radiogroup" aria-label="Anreise">${Object.entries(transportMeta).map(([key,v])=>`<label><input type="radio" name="oTransport" value="${key}" ${key==='auto'?'checked':''}><span><b>${v[0]}</b>${v[1]}</span></label>`).join('')}</div><div id="transportInfo" class="stack"><div class="input-group"><label for="oDeparture">Start / Haltestelle</label><input id="oDeparture" maxlength="160" placeholder="z. B. Wiener Neustadt"></div><div class="input-group" id="lineWrap"><label for="oLine">Linie / Verbindung</label><input id="oLine" maxlength="80" placeholder="z. B. REX / U1"></div><div class="input-group" id="rideRoleWrap"><label for="oRideRole">Mitfahrgelegenheit</label><select id="oRideRole"><option value="none">Keine Plätze anbieten</option><option value="offer">🚗 Ich biete Plätze</option><option value="seek">Ich suche Mitfahrt</option></select></div><div class="input-group" id="seatsWrap"><label for="oSeats">Freie Plätze</label><select id="oSeats"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select><p class="helper-text">Plätze anbieten nur mit geprüfter Identität, Zulassungsbescheinigung und Kennzeichen.</p></div></div><div class="input-group"><label class="rauso-approval-setting"><input id="oRequiresApproval" type="checkbox" checked> Zusagen erst nach meiner Bestätigung annehmen</label><small>Du entscheidest einzeln über jede Anfrage. Offene Anfragen belegen noch keinen Platz.</small></div><div class="input-group"><label for="oMaxParticipants">Maximale Teilnehmerzahl (inklusive dir)</label><input id="oMaxParticipants" type="number" min="2" max="500" step="1" inputmode="numeric" value="10" required><p class="helper-text">Wenn alle Plätze vergeben sind, sind keine weiteren Zusagen möglich.</p></div><div class="input-group"><label for="oDesc">Beschreibung (optional)</label><textarea id="oDesc" maxlength="1200" placeholder="Was habt ihr vor?"></textarea></div><button type="submit" class="primary-btn">Treffen veröffentlichen</button><p class="helper-text">Keine exakte Privatadresse veröffentlichen. Sie darf erst nach persönlicher Zusage separat geteilt werden.</p></form>`);
- const update=()=>{const choice=document.querySelector('input[name="oTransport"]:checked')?.value||'auto';$('rideRoleWrap').classList.toggle('hidden',choice!=='auto');$('lineWrap').classList.toggle('hidden',choice==='auto'||choice==='zufuss');$('seatsWrap').classList.toggle('hidden',choice!=='auto'||$('oRideRole').value!=='offer');$('privateKind').classList.toggle('hidden',$('oVisibility').value!=='private')};document.querySelectorAll('input[name="oTransport"]').forEach(x=>x.onchange=update);$('oRideRole').onchange=update;$('oVisibility').onchange=update;update();
- $('outingForm').onsubmit=async e=>{e.preventDefault();const transport_mode=document.querySelector('input[name="oTransport"]:checked').value,ride_role=transport_mode==='auto'?$('oRideRole').value:'none';if(ride_role==='offer'&&!checkVehicle())return;const minRaw=$('oMinAge').value.trim(),maxRaw=$('oMaxAge').value.trim();const minAge=minRaw===''?null:Number(minRaw),maxAge=maxRaw===''?null:Number(maxRaw);if((minAge!==null&&(!Number.isInteger(minAge)||minAge<0||minAge>120))||(maxAge!==null&&(!Number.isInteger(maxAge)||maxAge<0||maxAge>120))||(minAge!==null&&maxAge!==null&&minAge>maxAge)){toast('Ungültige Altersangabe: 0–120 Jahre, Minimum darf Maximum nicht übersteigen.');return}const val={requires_approval:$('oRequiresApproval').checked,min_age:minAge,max_age:maxAge,title:$('oTitle').value.trim(),place_name:$('oPlace').value.trim(),starts_at:new Date($('oDate').value).toISOString(),category:$('oCat').value,description:$('oDesc').value.trim(),family_friendly:$('oFamily').checked,visibility:$('oVisibility').value,meeting_type:$('oVisibility').value==='private'?$('oMeeting').value:null,transport_mode,ride_role,departure_place:$('oDeparture').value.trim(),transport_line:transport_mode!=='auto'&&transport_mode!=='zufuss'?$('oLine').value.trim():'',seats_offered:ride_role==='offer'?Number($('oSeats').value):null,max_participants:Number($('oMaxParticipants').value)};if(!Number.isInteger(val.max_participants)||val.max_participants<2||val.max_participants>500){toast('Bitte zwischen 2 und 500 Personen auswählen.');return}if(val.visibility==='private' && /\d/.test(val.place_name)){toast('Bitte nur Ort oder Stadtteil angeben, keine genaue Privatadresse.');return}if(Date.parse(val.starts_at)<=Date.now()){toast('Bitte einen Termin in der Zukunft auswählen.');return}let fieldsPersisted=true;try{if(!state.user){showAuth();return}else{const base={title:val.title,place_name:val.place_name,starts_at:val.starts_at,description:val.description,visibility:val.visibility,author_id:myId(),max_participants:val.max_participants,min_age:val.min_age,max_age:val.max_age,requires_approval:val.requires_approval};
+function createOuting(p,opts={}){if(opts.private){toast('Private Heimtreffen sind derzeit nicht verfügbar. Bitte einen öffentlichen Treffpunkt wählen.');return}if(!mustVerify('Treffen erstellen'))return;const place=p?.name||'';const category=opts.family?'familie':p?.category||'ausfluege';const future=new Date(Date.now()+86400000);future.setMinutes(future.getMinutes()-future.getTimezoneOffset());const planned=new Date('2026-10-24T18:00:00');const date=(Date.now()<planned.getTime()? '2026-10-24T18:00':future.toISOString().slice(0,16));
+ modal('Treffen vorschlagen',`<form id="outingForm" class="stack"><div class="input-group"><label for="oTitle">Titel</label><input id="oTitle" required minlength="4" maxlength="100" placeholder="z. B. Gemeinsam kochen"></div><div class="input-group"><label for="oVisibility">Wo treffen wir uns?</label><select id="oVisibility"><option value="public">🌳 Draußen / öffentlicher Ort</option></select></div><div id="privateKind" class="input-group"><label for="oMeeting">Aktivität</label><select id="oMeeting">${Object.entries(meetingMeta).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></div><div class="input-group"><label for="oPlace">Treffpunkt / öffentliche Gegend (keine Privatadresse)</label><input id="oPlace" required minlength="2" maxlength="160" value="${esc(place)}" placeholder="z. B. Wiener Neustadt · Innenstadt"></div><div class="input-group"><label for="oDate">Datum und Uhrzeit</label><input id="oDate" type="datetime-local" required min="${future.toISOString().slice(0,16)}" value="${date}"></div><div class="input-group"><label>Altersangaben für Teilnehmer (optional)</label><div class="rauso-age-fields"><label>Mindestalter<input id="oMinAge" type="number" min="0" max="120" step="1" placeholder="Kein Minimum"></label><label>Höchstalter<input id="oMaxAge" type="number" min="0" max="120" step="1" placeholder="Kein Maximum"></label></div><small>Alter am Veranstaltungstag; beide Felder leer = keine Altersgrenze.</small></div><div class="input-group"><label for="oCat">Kategorie</label><select id="oCat">${Object.entries(cats).map(([key,x])=>`<option value="${key}" ${key===category?'selected':''}>${x.icon} ${esc(key)}</option>`).join('')}</select></div><label class="quiet"><input type="checkbox" id="oFamily" ${opts.family?'checked':''}> 👨‍👩‍👧 Für Familien geeignet</label><div class="section-head"><h2>So komme ich hin</h2></div><div class="transport-picks" role="radiogroup" aria-label="Anreise">${Object.entries(transportMeta).map(([key,v])=>`<label><input type="radio" name="oTransport" value="${key}" ${key==='auto'?'checked':''}><span><b>${v[0]}</b>${v[1]}</span></label>`).join('')}</div><div id="transportInfo" class="stack"><div class="input-group"><label for="oDeparture">Start / Haltestelle</label><input id="oDeparture" maxlength="160" placeholder="z. B. Wiener Neustadt"></div><div class="input-group" id="lineWrap"><label for="oLine">Linie / Verbindung</label><input id="oLine" maxlength="80" placeholder="z. B. REX / U1"></div><div class="input-group" id="rideRoleWrap"><label for="oRideRole">Mitfahrgelegenheit</label><select id="oRideRole"><option value="none">Keine Plätze anbieten</option></select></div><div class="input-group" id="seatsWrap"><label for="oSeats">Freie Plätze</label><select id="oSeats"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select><p class="helper-text">Plätze anbieten nur mit geprüfter Identität, Zulassungsbescheinigung und Kennzeichen.</p></div></div><div class="input-group"><label class="rauso-approval-setting"><input id="oRequiresApproval" type="checkbox" checked> Zusagen erst nach meiner Bestätigung annehmen</label><small>Du entscheidest einzeln über jede Anfrage. Offene Anfragen belegen noch keinen Platz.</small></div><div class="input-group"><label for="oMaxParticipants">Maximale Teilnehmerzahl (inklusive dir)</label><input id="oMaxParticipants" type="number" min="2" max="500" step="1" inputmode="numeric" value="10" required><p class="helper-text">Wenn alle Plätze vergeben sind, sind keine weiteren Zusagen möglich.</p></div><div class="input-group"><label for="oDesc">Beschreibung (optional)</label><textarea id="oDesc" maxlength="1200" placeholder="Was habt ihr vor?"></textarea></div><button type="submit" class="primary-btn">Treffen veröffentlichen</button><p class="helper-text">Keine exakte Privatadresse veröffentlichen. Sie darf erst nach persönlicher Zusage separat geteilt werden.</p></form>`);
+ const update=()=>{const choice=document.querySelector('input[name="oTransport"]:checked')?.value||'auto';$('rideRoleWrap').classList.toggle('hidden',true);$('lineWrap').classList.toggle('hidden',choice==='auto'||choice==='zufuss');$('seatsWrap').classList.toggle('hidden',choice!=='auto'||$('oRideRole').value!=='offer');$('privateKind').classList.toggle('hidden',$('oVisibility').value!=='private')};document.querySelectorAll('input[name="oTransport"]').forEach(x=>x.onchange=update);$('oRideRole').onchange=update;$('oVisibility').onchange=update;update();
+ $('outingForm').onsubmit=async e=>{e.preventDefault();const transport_mode=document.querySelector('input[name="oTransport"]:checked').value,ride_role=transport_mode==='auto'?$('oRideRole').value:'none';if(!rausoPublicMeetupOnly($('oVisibility').value,ride_role)){toast('Nur Treffen an öffentlichen Orten ohne Mitfahrvermittlung sind verfügbar.');return;}const minRaw=$('oMinAge').value.trim(),maxRaw=$('oMaxAge').value.trim();const minAge=minRaw===''?null:Number(minRaw),maxAge=maxRaw===''?null:Number(maxRaw);if((minAge!==null&&(!Number.isInteger(minAge)||minAge<0||minAge>120))||(maxAge!==null&&(!Number.isInteger(maxAge)||maxAge<0||maxAge>120))||(minAge!==null&&maxAge!==null&&minAge>maxAge)){toast('Ungültige Altersangabe: 0–120 Jahre, Minimum darf Maximum nicht übersteigen.');return}const val={requires_approval:$('oRequiresApproval').checked,min_age:minAge,max_age:maxAge,title:$('oTitle').value.trim(),place_name:$('oPlace').value.trim(),starts_at:new Date($('oDate').value).toISOString(),category:$('oCat').value,description:$('oDesc').value.trim(),family_friendly:$('oFamily').checked,visibility:$('oVisibility').value,meeting_type:$('oVisibility').value==='private'?$('oMeeting').value:null,transport_mode,ride_role,departure_place:$('oDeparture').value.trim(),transport_line:transport_mode!=='auto'&&transport_mode!=='zufuss'?$('oLine').value.trim():'',seats_offered:ride_role==='offer'?Number($('oSeats').value):null,max_participants:Number($('oMaxParticipants').value)};if(!Number.isInteger(val.max_participants)||val.max_participants<2||val.max_participants>500){toast('Bitte zwischen 2 und 500 Personen auswählen.');return}if(val.visibility==='private' && /\d/.test(val.place_name)){toast('Bitte nur Ort oder Stadtteil angeben, keine genaue Privatadresse.');return}if(Date.parse(val.starts_at)<=Date.now()){toast('Bitte einen Termin in der Zukunft auswählen.');return}let fieldsPersisted=true;try{if(!state.user){showAuth();return}else{const base={title:val.title,place_name:val.place_name,starts_at:val.starts_at,description:val.description,visibility:val.visibility,author_id:myId(),max_participants:val.max_participants,min_age:val.min_age,max_age:val.max_age,requires_approval:val.requires_approval};
  const extra={category:val.category,family_friendly:val.family_friendly,meeting_type:val.meeting_type,transport_mode:val.transport_mode,ride_role:val.ride_role,departure_place:val.departure_place,transport_line:val.transport_line,seats_offered:val.seats_offered};
  let {error}=await api.from('rauso_outings').insert({...base,...extra});
  if(error&&(['PGRST204','42703'].includes(error.code)||/column.*(category|transport_mode|family_friendly).*not found/i.test(error.message||''))){
@@ -874,9 +881,10 @@ let rausoSocialRequestId=0;
 async function loadSocial(){
  const requestId=++rausoSocialRequestId,accountId=state.user?.id;
  if(!accountId){state.people=[];state.connections=[];renderMessages();return}
- const [people,friends]=await Promise.all([
+ const [people,friends,blocks]=await Promise.all([
   api.from('rauso_profiles').select('id,display_name,city,bio,interests').limit(100),
-  api.from('rauso_friendships').select('id,sender_id,recipient_id,status,created_at').limit(500)
+  api.from('rauso_friendships').select('id,sender_id,recipient_id,status,created_at').limit(500),
+  api.from('rauso_blocks').select('blocker_id,blocked_id').eq('blocker_id',accountId)
  ]);
  if(state.user?.id!==accountId||requestId!==rausoSocialRequestId)return;
  if(people.error)console.warn('Mitglieder:',people.error.message);
@@ -887,19 +895,22 @@ async function loadSocial(){
  }
  if(friends.error)console.warn('Kontakte:',friends.error.message);
  else state.connections=(friends.data||[]).map(c=>({...c,receiver_id:c.recipient_id}));
- state.datingLikes=[];state.blocks=[];
+ state.datingLikes=[];
+ if(!blocks.error)state.blocks=blocks.data||[];
+ else console.warn('Eigene Blockierungen konnten nicht aktualisiert werden.');
  const incoming=state.connections.filter(c=>c.status==='pending'&&c.recipient_id===accountId).length;
  const friendsButton=$('headerFriends');
  if(friendsButton)friendsButton.setAttribute('aria-label',incoming?incoming+' neue Kontaktanfragen – Freunde öffnen':'Freunde und Kontaktanfragen öffnen');
  renderMessages();
 }
-function availablePeople(){if(!state.user)return [];const blocked=state.blocks.map(x=>x.blocker_id===myId()?x.blocked_id:x.blocker_id);return state.people.filter(p=>!blocked.includes(p.id))}
+function rausoIsBlocked(id){return state.blocks.some(b=>b.blocker_id===myId()&&b.blocked_id===id)}
+function availablePeople(){if(!state.user)return [];return state.people.filter(p=>!rausoIsBlocked(p.id))}
 function connection(p){if(!state.user)return '';const c=state.connections.find(c=>c.sender_id===p.id||c.receiver_id===p.id);return c?.status||''}
 
 async function openFriendsPanel(){
  if(!state.user){showAuth();return}
  await loadSocial();
- const connections=state.connections.filter(c=>c.sender_id===myId()||c.recipient_id===myId());
+ const connections=state.connections.filter(c=>(c.sender_id===myId()||c.recipient_id===myId())&&!rausoIsBlocked(c.sender_id===myId()?c.recipient_id:c.sender_id));
  const received=connections.filter(c=>c.status==='pending'&&c.recipient_id===myId());
  const sent=connections.filter(c=>c.status==='pending'&&c.sender_id===myId());
  const friends=connections.filter(c=>c.status==='accepted');
@@ -1005,7 +1016,7 @@ async function rausoLoadGroupInbox(){
 function rausoReadColor(message){return message.read_at?'read':'unread'}
 function rausoReadLabel(message){return message.read_at?'✓ Gelesen':'✓ Ungelesen'}
 function rausoUpdateMessageBadge(){
- const privateNum=rausoInboxMessages.filter(m=>m.recipient_id===myId()&&!m.read_at).length;
+ const privateNum=rausoInboxMessages.filter(m=>m.recipient_id===myId()&&!m.read_at&&!rausoIsBlocked(m.sender_id)).length;
  const num=privateNum+rausoUnreadGroupTotal();
  const headerBadge=$('headerMessageCount');
  if(headerBadge){headerBadge.textContent=num>99?'99+':String(num);headerBadge.classList.toggle('hidden',num===0)}
@@ -1054,7 +1065,7 @@ function rausoChatRows(){
  const list=new Map();
  for(const m of rausoInboxMessages){
   const other=m.sender_id===myId()?m.recipient_id:m.sender_id;
-  if(!other)continue;
+  if(!other||rausoIsBlocked(other))continue;
   if(!list.has(other))list.set(other,{id:other,last:m,unread:0});
   if(m.recipient_id===myId()&&!m.read_at)list.get(other).unread++;
  }
@@ -1176,6 +1187,7 @@ async function requestEventFriendship(eventId){
  await requestContact(event.author_id);
 }
 function openChat(id){
+ if(rausoIsBlocked(id)){toast('Dieser Kontakt ist blockiert.');return;}
  let p=availablePeople().find(p=>p.id===id);
  if(!p)p=state.people.find(p=>p.id===id);
  if(!p)p={id,display_name:'RAUSO-Mitglied'};
@@ -1185,15 +1197,17 @@ function openChat(id){
  }
  state.currentChat=id;
  modal('Chat mit '+p.display_name,
+  '<button type="button" id="rausoChatOptions" class="outline-btn">Kontakt melden oder blockieren</button>'+
   '<div id="chatMessages" class="chat-board"></div>'+
   '<form id="chatForm" class="sendline"><input id="chatInput" maxlength="2000" required placeholder="Nachricht schreiben …" autocomplete="off">'+
   '<button type="submit">➤</button></form>'+
   '');
+ $('rausoChatOptions').onclick=()=>personOptions(id,p.display_name);
  loadChat();$('chatForm').onsubmit=sendChat
 }
 async function loadChat(){
  const target=$('chatMessages'),chatId=state.currentChat,accountId=state.user?.id;
- if(!target||!chatId||!accountId)return;
+ if(!target||!chatId||!accountId||rausoIsBlocked(chatId))return;
  let messages;
  if(!state.user){showAuth();return}else{
   const {data,error}=await api.from('rauso_messages').select('id,sender_id,recipient_id,body,created_at,read_at')
@@ -1217,8 +1231,9 @@ async function loadChat(){
   return '<div class="bubble '+(mine?'mine':'')+'">'+esc(m.body)+
    '<small>'+esc(rausoMessageTime(m.created_at))+
    '<span class="rauso-read-status '+rausoReadColor(m)+'" title="'+(mine?'Empfänger':'Du')+
-   (m.read_at?' hat gelesen':' hat noch nicht gelesen')+'">'+rausoReadLabel(m)+'</span></small></div>';
+   (m.read_at?' hat gelesen':' hat noch nicht gelesen')+'">'+rausoReadLabel(m)+'</span></small>'+(!mine?'<button type="button" class="small-btn" data-report-message="'+esc(m.id)+'">Melden</button>':'')+'</div>';
  }).join('')||'<div class="quiet">Noch keine Nachrichten.</div>';
+ rausoWireMessageReports(target,messages,'direct_message');
  target.scrollTop=target.scrollHeight;
  loadMessageInbox()
 }
@@ -1232,7 +1247,7 @@ async function sendChat(e){
  const button=form?.querySelector('button[type="submit"]');
  const recipient=state.currentChat;
  const body=input?.value.trim();
- if(!body||!recipient)return;
+ if(!body||!recipient||rausoIsBlocked(recipient))return;
  rausChatSending=true;
  if(button){button.disabled=true;button.textContent='…'}
  if(input)input.disabled=true;
@@ -1253,9 +1268,67 @@ async function sendChat(e){
   if(input&&input.isConnected)input.focus();
  }
 }
-function personOptions(id){const p=availablePeople().find(p=>p.id===id);if(!p)return;modal(`${p.display_name} · Optionen`,`<div class="stack"><p class="quiet">Du kannst Nutzer blockieren oder unangemessenes Verhalten melden.</p><button id="blockPerson" class="outline-btn">⛔ Nutzer blockieren</button><button id="reportPerson" class="outline-btn">⚑ Profil melden</button></div>`);$('blockPerson').onclick=()=>blockPerson(id);$('reportPerson').onclick=()=>reportPerson(id)}
-async function blockPerson(id){try{if(!state.user){showAuth();return}else{const {error}=await api.from('blocks').insert({blocker_id:myId(),blocked_id:id});if(error)throw error;await loadSocial()}closeModal();renderMessages();toast('Profil ausgeblendet.')}catch(err){toast(err.message)}}
-function reportPerson(id){modal('Profil melden',`<form id="reportForm" class="stack"><div class="input-group"><label for="reason">Grund der Meldung</label><textarea id="reason" required minlength="5" maxlength="500" placeholder="Beschreibe das Problem"></textarea></div><button class="primary-btn" type="submit">Meldung senden</button></form>`);$('reportForm').onsubmit=async e=>{e.preventDefault();if(!state.user){showAuth();return}const {error}=await api.from('reports').insert({reporter_id:myId(),target_id:id,reason:$('reason').value.trim()});if(error)toast(error.message);else{closeModal();toast('Meldung eingereicht.')}}}
+function personOptions(id,fallback){const p=availablePeople().find(p=>p.id===id)||(fallback?{display_name:fallback}:null);if(!p||id===myId()||rausoIsBlocked(id))return;modal(`${p.display_name} · Optionen`,`<div class="stack"><p class="quiet">Du kannst Nutzer blockieren oder unangemessenes Verhalten melden.</p><button id="blockPerson" class="outline-btn">⛔ Nutzer blockieren</button><button id="reportPerson" class="outline-btn">⚑ Profil melden</button></div>`);$('blockPerson').onclick=()=>blockPerson(id);$('reportPerson').onclick=()=>reportPerson(id)}
+async function blockPerson(id){
+ const accountId=state.user?.id;
+ if(!accountId){showAuth();return}
+ if(id===accountId||rausoIsBlocked(id))return;
+ try{
+  const {error}=await api.from('rauso_blocks').insert({blocked_id:id});
+  if(state.user?.id!==accountId)return;
+  if(error&&error.code!=='23505')throw error;
+  state.blocks=[...state.blocks,{blocker_id:accountId,blocked_id:id}];
+  ++rausoSocialRequestId; // An älterer Snapshot darf die neue Sperre nicht überschreiben.
+  if(state.currentChat===id)state.currentChat=null;
+  closeModal();rausoUpdateMessageBadge();renderMessages();
+  toast('Kontakt in RAUSO ausgeblendet.');
+ }catch{if(state.user?.id===accountId)toast('Blockierung konnte nicht gespeichert werden. Bitte erneut versuchen.')}
+}
+function reportPerson(id){rausoOpenReport('profile',id)}
+function rausoWireMessageReports(root,messages,kind){
+ root.querySelectorAll('[data-report-message]').forEach(button=>button.onclick=()=>{
+  const message=messages.find(item=>String(item.id)===button.dataset.reportMessage);
+  if(message&&message.sender_id!==myId())rausoOpenReport(kind,message.sender_id,message.id);
+ });
+}
+function rausoOpenReport(kind,targetId,subjectId=null){
+ const accountId=state.user?.id;
+ if(!accountId){showAuth();return}
+ const titles={profile:'Profil melden',outing:'Treffen melden',direct_message:'Nachricht melden',group_message:'Gruppennachricht melden',incident:'Sicherheitsfall melden'};
+ if(!titles[kind])return;
+ modal(titles[kind],`<div class="status-banner">Bei akuter Gefahr: <a href="tel:133">133</a> oder <a href="tel:112">112</a>. Eine Meldung in RAUSO löst keinen Notruf aus.</div>
+ <form id="reportForm" class="stack"><label for="reason">Grund der vertraulichen Meldung</label><textarea id="reason" required minlength="5" maxlength="1500" placeholder="Was ist passiert?"></textarea><p class="quiet">Keine Ausweise, Adressen oder anderen unnötigen persönlichen Daten eingeben.</p><button class="primary-btn" type="submit">Meldung senden</button></form>`);
+ $('reportForm').onsubmit=async e=>{
+  e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),reason=$('reason').value.trim();
+  if(state.user?.id!==accountId||button.disabled||reason.length<5||reason.length>1500)return;
+  button.disabled=true;
+  try{
+   const {error}=await api.from('rauso_safety_reports').insert({target_id:targetId,kind,subject_id:subjectId,reason});
+   if(state.user?.id!==accountId||!form.isConnected)return;
+   if(error)throw error;
+   closeModal();toast('Meldung gespeichert. RAUSO löst keinen Notruf aus.');
+  }catch{if(state.user?.id===accountId&&form.isConnected)toast('Die Meldung wurde nicht gespeichert. Bitte erneut versuchen.')}
+  finally{button.disabled=false}
+ };
+}
+function rausoRequestAccountDeletion(){
+ const accountId=state.user?.id;
+ if(!accountId){showAuth();return}
+ modal('Konto und Daten löschen lassen','<form id="rausoDeletionForm" class="stack"><p>Damit beantragst du die Löschung deines RAUSO-Kontos und der zugehörigen Daten. Du meldest dich damit nicht ab; dein Konto wird nicht sofort gelöscht.</p><label><input type="checkbox" required> Ich möchte mein RAUSO-Konto und die zugehörigen Daten löschen lassen.</label><button class="primary-btn" type="submit">Löschung beantragen</button></form>');
+ $('rausoDeletionForm').onsubmit=async e=>{
+  e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');
+  if(state.user?.id!==accountId||button.disabled||!form.checkValidity())return;
+  button.disabled=true;
+  try{
+   const {error}=await api.from('rauso_account_deletion_requests').insert({user_id:accountId});
+   if(state.user?.id!==accountId||!form.isConnected)return;
+   if(error&&error.code!=='23505')throw error;
+   closeModal();toast(error?'Dein Löschantrag liegt bereits vor.':'Löschantrag gespeichert. Das Konto ist noch nicht gelöscht.');
+  }catch{if(state.user?.id===accountId&&form.isConnected)toast('Der Löschantrag wurde nicht gespeichert. Bitte erneut versuchen.')}
+  finally{button.disabled=false}
+ };
+}
+
 const rausoInterestChoices=['Thermen','Restaurants','Kino','Ausflüge','Familie','Bowling','Spiele','Natur','Kultur','Sport','Anime','Reisen'];
 let rausoMemberCityFilter='';
 let rausoMemberInterestFilter='all';
@@ -1265,8 +1338,8 @@ function rausoMatchesMember(p){
  return (!search||city.includes(search))&&
  (rausoMemberInterestFilter==='all'||(Array.isArray(p.interests)&&p.interests.includes(rausoMemberInterestFilter)));
 }
-function renderProfile(){const p=profile();$('profileContent').innerHTML=`<div class="surface stack"><div class="profile-row">${avatar(p)}<div class="profile-meta"><strong>${esc(p.display_name)}</strong><small>${esc(p.city||'Österreich')} · RAUSO-Mitglied</small></div></div><div class="rauso-age-display">Alter: ${rausoAge(rausoOwnBirthdate)===null?"Nicht hinterlegt":esc(rausoAge(rausoOwnBirthdate))+" Jahre"} · Geburtsdatum unveränderbar</div><form id="profileForm" class="stack"><div class="input-group"><label for="myName">Anzeigename</label><input id="myName" minlength="2" maxlength="40" required  value="${esc(p.display_name)}"></div><div class="input-group"><label for="myCity">Wohnort / Region</label><input id="myCity" maxlength="80" value="${esc(p.city)}"></div><div class="input-group"><label for="myBio">Über mich</label><textarea id="myBio" maxlength="500">${esc(p.bio)}</textarea></div><fieldset class="rauso-interest-picker"><legend>Meine Interessen (freiwillig, maximal 8)</legend><div class="rauso-interest-options">${rausoInterestChoices.map(tag=>`<label><input type="checkbox" name="myInterests" value="${esc(tag)}" ${Array.isArray(p.interests)&&p.interests.includes(tag)?'checked':''}><span>${esc(tag)}</span></label>`).join('')}</div><small>Andere angemeldete Mitglieder können deine ausgewählten Interessen sehen.</small></fieldset><button class="primary-btn' type="submit">Profil speichern</button></form></div><div class="section-head"><h2>Mein Konto</h2></div><div class="surface stack"><button id="reportSafety" class="safety-action">🛡 Sicherheitsfall melden · Notfall 133 / 112</button><p class="quiet">${!state.user?'Bitte anmelden, um Kontakte und Nachrichten zu nutzen.':'Angemeldet als '+esc(state.user?.email||'')}</p>${!state.user?'<button class="outline-btn" id="loginBtn">Konto erstellen / Anmelden</button>':'<button class="outline-btn" id="logoutBtn">Abmelden</button>'}<button class="outline-btn" id="deleteLocal">Lokale Testdaten löschen</button><p class="quiet">RAUSO v${APP_VERSION} · Ortsdaten © OpenStreetMap</p></div>`;
- $('profileForm').onsubmit=saveProfile;$('reportSafety').onclick=()=>openSafetyReport(null);$('deleteLocal').onclick=()=>{if(confirm('Testdaten auf diesem Gerät wirklich löschen?')){localStorage.removeItem(STORE);location.reload()}};if(!state.user)$('loginBtn').onclick=showAuth;else $('logoutBtn').onclick=logout;injectProfileExtras()}
+function renderProfile(){const p=profile();$('profileContent').innerHTML=`<div class="surface stack"><div class="profile-row">${avatar(p)}<div class="profile-meta"><strong>${esc(p.display_name)}</strong><small>${esc(p.city||'Österreich')} · RAUSO-Mitglied</small></div></div><div class="rauso-age-display">Alter: ${rausoAge(rausoOwnBirthdate)===null?"Nicht hinterlegt":esc(rausoAge(rausoOwnBirthdate))+" Jahre"} · Geburtsdatum unveränderbar</div><form id="profileForm" class="stack"><div class="input-group"><label for="myName">Anzeigename</label><input id="myName" minlength="2" maxlength="40" required  value="${esc(p.display_name)}"></div><div class="input-group"><label for="myCity">Wohnort / Region</label><input id="myCity" maxlength="80" value="${esc(p.city)}"></div><div class="input-group"><label for="myBio">Über mich</label><textarea id="myBio" maxlength="500">${esc(p.bio)}</textarea></div><fieldset class="rauso-interest-picker"><legend>Meine Interessen (freiwillig, maximal 8)</legend><div class="rauso-interest-options">${rausoInterestChoices.map(tag=>`<label><input type="checkbox" name="myInterests" value="${esc(tag)}" ${Array.isArray(p.interests)&&p.interests.includes(tag)?'checked':''}><span>${esc(tag)}</span></label>`).join('')}</div><small>Andere angemeldete Mitglieder können deine ausgewählten Interessen sehen.</small></fieldset><button class="primary-btn' type="submit">Profil speichern</button></form></div><div class="section-head"><h2>Mein Konto</h2></div><div class="surface stack"><button id="reportSafety" class="safety-action">🛡 Sicherheitsfall melden · Notfall 133 / 112</button><p class="quiet">${!state.user?'Bitte anmelden, um Kontakte und Nachrichten zu nutzen.':'Angemeldet als '+esc(state.user?.email||'')}</p>${!state.user?'<button class="outline-btn" id="loginBtn">Konto erstellen / Anmelden</button>':'<button class="outline-btn" id="logoutBtn">Abmelden</button><button class="outline-btn" id="deleteAccount">Konto und Daten löschen lassen</button>'}<button class="outline-btn" id="deleteLocal">Lokale Testdaten löschen</button><p class="quiet">RAUSO v${APP_VERSION} · Ortsdaten © OpenStreetMap</p></div>`;
+ $('profileForm').onsubmit=saveProfile;$('reportSafety').onclick=()=>openSafetyReport(null);$('deleteLocal').onclick=()=>{if(confirm('Testdaten auf diesem Gerät wirklich löschen?')){localStorage.removeItem(STORE);location.reload()}};if(!state.user)$('loginBtn').onclick=showAuth;else {$('logoutBtn').onclick=logout;$('deleteAccount').onclick=rausoRequestAccountDeletion}injectProfileExtras()}
 async function saveProfile(e){e.preventDefault();const name=$('myName').value.trim();if(!rausoValidDisplayName(name)){toast('Bitte einen eigenen Profilnamen mit 2–40 Zeichen eingeben.');$('myName').focus();return}const interests=Array.from(document.querySelectorAll('input[name="myInterests"]:checked')).map(x=>x.value);if(interests.length>8){toast('Bitte höchstens 8 Interessen auswählen.');return}const data={display_name:name,city:$('myCity').value.trim(),bio:$('myBio').value.trim(),interests};try{if(!state.user){showAuth();return}else{const {error}=await api.from('rauso_profiles').upsert({id:myId(),...data});if(error)throw error;state.profile={...state.profile,...data}}toast('Profil gespeichert.');updateHeaderAccount();renderProfile();injectProfileExtras();addMoreLink();addReadiness()}catch(err){toast(err.message)}}
 function rausoValidDisplayName(value){
  const name=String(value||'').trim();
@@ -1345,11 +1418,11 @@ async function rausoCompleteProfile(){
   closeModal();await loadSocial();renderProfile();updateHeaderAccount();toast('Profilname gespeichert.')
  };
 }
-async function logout(){rausoMeetingDataReady=false;if(rausoNotificationsChannel){api.removeChannel(rausoNotificationsChannel);rausoNotificationsChannel=null}await api.auth.signOut();state.user=null;rausoOwnBirthdate=null;rausoBirthdateReady=false;state.profile=null;state.outings=[];state.people=[];state.connections=[];rausoInboxMessages=[];rausoUpdateMessageBadge();updateHeaderAccount();switchTab('discover')}
+async function logout(){rausoMeetingDataReady=false;if(rausoNotificationsChannel){api.removeChannel(rausoNotificationsChannel);rausoNotificationsChannel=null}await api.auth.signOut();state.user=null;state.blocks=[];state.currentChat=null;rausoOwnBirthdate=null;rausoBirthdateReady=false;state.profile=null;state.outings=[];state.people=[];state.connections=[];rausoInboxMessages=[];rausoUpdateMessageBadge();updateHeaderAccount();switchTab('discover')}
 let rausoRecentLiveMessages=new Set();
 let rausoRecentFriendRequests=new Set();
 function rausoNotifyIncomingMessage(message,accountId){
- if(state.user?.id!==accountId||message.recipient_id!==accountId||document.hidden||!message.id)return;
+ if(state.user?.id!==accountId||message.recipient_id!==accountId||document.hidden||!message.id||rausoIsBlocked(message.sender_id))return;
  if(rausoRecentLiveMessages.has(message.id))return;
  rausoRecentLiveMessages.add(message.id);
  if(rausoRecentLiveMessages.size>150)rausoRecentLiveMessages.delete(rausoRecentLiveMessages.values().next().value);
@@ -1359,7 +1432,7 @@ function rausoNotifyIncomingMessage(message,accountId){
 }
 function rausoNotifyFriendRequest(change,accountId){
  const request=change.new;
- if(state.user?.id!==accountId||document.hidden||!request||request.recipient_id!==accountId||request.status!=='pending')return;
+ if(state.user?.id!==accountId||document.hidden||!request||request.recipient_id!==accountId||request.status!=='pending'||rausoIsBlocked(request.sender_id))return;
  if(change.eventType!=='INSERT'||rausoRecentFriendRequests.has(request.id))return;
  rausoRecentFriendRequests.add(request.id);
  if(rausoRecentFriendRequests.size>100)rausoRecentFriendRequests.delete(rausoRecentFriendRequests.values().next().value);
@@ -1402,7 +1475,7 @@ function attachRausoRealtime(){
 }
 async function refreshUser(){
  const {data:{user}}=await api.auth.getUser();
- if(state.user?.id!==(user?.id||undefined)){state.people=[];state.connections=[];rausoInboxMessages=[];rausoInboxRefreshQueued=false;rausoRecentLiveMessages.clear();rausoRecentFriendRequests.clear();rausoNotificationKnown.clear();rausoNotificationInitialized=false}
+ if(state.user?.id!==(user?.id||undefined)){state.people=[];state.connections=[];state.blocks=[];state.currentChat=null;rausoInboxMessages=[];rausoInboxRefreshQueued=false;rausoRecentLiveMessages.clear();rausoRecentFriendRequests.clear();rausoNotificationKnown.clear();rausoNotificationInitialized=false}
  state.user=user||null;try{rausoIncognito=localStorage.getItem(rausoIncognitoKey())==='true'}catch{rausoIncognito=false}rausoUpdateIncognitoButton();rausoGroupInbox=[];rausoGroupUnread={};rausoLastGroupRead={};rausoGroupReadBusy.clear();rausoUpdateMessageBadge();rausoOwnBirthdate=null;rausoBirthdateReady=false;rausoMeetingDataReady=false;state.profilePhotoUrl=null;attachRausoRealtime();updateHeaderAccount();
  if(!user){
   state.profile=null;state.profilePhotoUrl=null;updateHeaderAccount();rausoInboxMessages=[];rausoGroupInbox=[];rausoUpdateMessageBadge();renderMessages();return
@@ -1625,7 +1698,7 @@ function injectProfileExtras(){const el=$('profileContent');if(!el)return;if(!$(
 
 
 // RAUSO 2.0: persistent appearance, compact navigation, personalized discovery and offline state.
-const APP_VERSION='3.0.6';
+const APP_VERSION='3.0.7';
 const UI_PREF='rauso-ui-2';
 const rausoIncognitoKey=()=> 'rauso-incognito:'+myId();
 let rausoIncognito=false;
@@ -1660,7 +1733,7 @@ function openSettings(){
 }
 function openReadiness(){
 const configured=!!(window.ERLEBEN_CONFIG?.supabaseUrl&&window.ERLEBEN_CONFIG?.supabasePublishableKey);
-const checks=[['Android-Version','2.1.0 · API 36'],['Designs','5 Designs verfügbar'],['Online-Backend',configured?'Konfiguriert – Funktionstest nötig':'Noch nicht verbunden'],['Benutzeranmeldung',configured?'Anmeldung testen':'Nicht verfügbar'],['Treffen und Nachrichten',configured?'Mehrbenutzertest erforderlich':'Nur Vorschau'],['Push-Mitteilungen','Firebase noch nicht eingerichtet'],['Kinoprogramme','Lizenzierte Quelle fehlt'],['Play Store','Signierter Release und Datenschutzprüfung fehlen']];
+const checks=[['Android-Version',APP_VERSION+' · API 36'],['Designs','5 Designs verfügbar'],['Online-Backend',configured?'Konfiguriert – Funktionstest nötig':'Noch nicht verbunden'],['Benutzeranmeldung',configured?'Anmeldung testen':'Nicht verfügbar'],['Treffen und Nachrichten',configured?'Mehrbenutzertest erforderlich':'Nur Vorschau'],['Push-Mitteilungen','Firebase noch nicht eingerichtet'],['Kinoprogramme','Lizenzierte Quelle fehlt'],['Play Store','Signierter Release und Datenschutzprüfung fehlen']];
 modal('Technischer Status',`<div class="stack"><p class="quiet">Die Angaben zeigen den Einrichtungsstand, nicht eine bestandene Sicherheitsprüfung.</p>${checks.map(([a,b])=>`<div class="surface"><strong>${esc(a)}</strong><p class="quiet">${esc(b)}</p></div>`).join('')}<div class="rauso-version-info">RAUSO v${APP_VERSION}</div></div>`);
 }
 function addReadiness(){const el=$('profileContent');if(!el||$('readinessBtn'))return;const b=document.createElement('button');b.id='readinessBtn';b.className='outline-btn';b.textContent='ⓘ Technischer Status';b.onclick=openReadiness;el.appendChild(b)}
@@ -1715,7 +1788,7 @@ function rausoOpenMeetingsFromHero(period,nearby=false){
   });
  }
 }
-function init(){restoreDiscoverySettings();if($('distanceLocation'))$('distanceLocation').onclick=rausoRequestLocation;if($('notificationBell'))$('notificationBell').onclick=()=>state.user?switchTab('notifications'):showAuth();document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));$('accountShortcut').onclick=()=>state.user?switchTab('profile'):showAuth();$('headerSettings').onclick=openSettings;updateHeaderAccount();$('heroPlan').onclick=()=>createOuting();if($('heroCreate'))$('heroCreate').onclick=()=>createOuting();$('createEvent').onclick=()=>createOuting();$('createPrivate').onclick=()=>createOuting(null,{private:true});$('familyCreate').onclick=()=>createOuting(null,{family:true});$('familyExplore').onclick=()=>{switchTab('discover');const btn=document.querySelector('[data-cat="familie"]');btn.click()};document.querySelectorAll('[data-event-mode]').forEach(b=>b.onclick=()=>{state.eventMode=b.dataset.eventMode;renderEvents()});if($('rausoEventTime'))$('rausoEventTime').onchange=e=>{state.eventTime=e.target.value;renderEvents()};if($('rausoEventCategory'))$('rausoEventCategory').onchange=e=>{state.eventCategory=e.target.value;if($('heroMeetingCategory'))$('heroMeetingCategory').value=e.target.value;rausoSyncFilterTextColors();renderEvents()};if($('rausoEventOpen'))$('rausoEventOpen').onchange=e=>{state.eventOpenOnly=e.target.checked;renderEvents()};if($('rausoEventAge'))$('rausoEventAge').onchange=e=>{state.eventAgeOnly=e.target.checked;renderEvents()};if($('rausoEventNearby'))$('rausoEventNearby').onchange=e=>{state.eventNearbyOnly=e.target.checked;renderEvents()};if($('heroMeetingCategory'))$('heroMeetingCategory').onchange=e=>{state.eventCategory=e.target.value;if($('rausoEventCategory'))$('rausoEventCategory').value=e.target.value;rausoSyncFilterTextColors();rausoUpdateQuickPeriodOffers();if(state.tab==='events')renderEvents()};if($('rausoEventReset'))$('rausoEventReset').onclick=()=>{state.eventTime='all';state.eventCategory='all';state.eventOpenOnly=false;state.eventAgeOnly=false;state.eventNearbyOnly=false;state.eventDate='';$('eventDateFilter').value='';saveDiscoverySettings();$('rausoEventTime').value='all';$('rausoEventCategory').value='all';$('rausoEventOpen').checked=false;$('rausoEventAge').checked=false;$('rausoEventNearby').checked=false;if($('heroMeetingCategory'))$('heroMeetingCategory').value='all';renderEvents()};$('refreshEvents').onclick=()=>state.user?loadOutings():showAuth();document.querySelectorAll('[data-meeting-filter]').forEach(b=>b.onclick=()=>{state.meetFilter=b.dataset.meetingFilter;renderMyMeetings()});$('regionSelect').onchange=e=>{state.region=e.target.value;saveDiscoverySettings();state.places=[];state.placesLive=false;renderPlaces();queryPlaces()};$('radiusSelect').onchange=e=>{state.radius=+e.target.value;saveDiscoverySettings();state.places=[];state.placesLive=false;renderPlaces();queryPlaces()};$('eventDateFilter').onchange=e=>{state.eventDate=e.target.value;saveDiscoverySettings();state.eventMode='all';state.eventTime='all';state.eventCategory=state.cat;switchTab('events')};$('placeSearch').oninput=e=>{state.query=e.target.value;renderPlaces()};$('clearSearch').onclick=()=>{$('placeSearch').value='';state.query='';renderPlaces()};$('mapToggle').onclick=showMap;$('categoryStrip').querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>{state.cat=b.dataset.cat;saveDiscoverySettings();document.querySelectorAll('[data-cat]').forEach(x=>x.classList.toggle('selected',x===b));if($('categorySelect'))$('categorySelect').value=state.cat;rausoSyncFilterTextColors();state.places=[];state.placesLive=false;renderPlaces();queryPlaces()});
+function init(){restoreDiscoverySettings();if($('distanceLocation'))$('distanceLocation').onclick=rausoRequestLocation;if($('notificationBell'))$('notificationBell').onclick=()=>state.user?switchTab('notifications'):showAuth();document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));$('accountShortcut').onclick=()=>state.user?switchTab('profile'):showAuth();$('headerSettings').onclick=openSettings;updateHeaderAccount();$('heroPlan').onclick=()=>createOuting();if($('heroCreate'))$('heroCreate').onclick=()=>createOuting();$('createEvent').onclick=()=>createOuting();if($('createPrivate'))$('createPrivate').onclick=()=>createOuting(null,{private:true});$('familyCreate').onclick=()=>createOuting(null,{family:true});$('familyExplore').onclick=()=>{switchTab('discover');const btn=document.querySelector('[data-cat="familie"]');btn.click()};document.querySelectorAll('[data-event-mode]').forEach(b=>b.onclick=()=>{state.eventMode=b.dataset.eventMode;renderEvents()});if($('rausoEventTime'))$('rausoEventTime').onchange=e=>{state.eventTime=e.target.value;renderEvents()};if($('rausoEventCategory'))$('rausoEventCategory').onchange=e=>{state.eventCategory=e.target.value;if($('heroMeetingCategory'))$('heroMeetingCategory').value=e.target.value;rausoSyncFilterTextColors();renderEvents()};if($('rausoEventOpen'))$('rausoEventOpen').onchange=e=>{state.eventOpenOnly=e.target.checked;renderEvents()};if($('rausoEventAge'))$('rausoEventAge').onchange=e=>{state.eventAgeOnly=e.target.checked;renderEvents()};if($('rausoEventNearby'))$('rausoEventNearby').onchange=e=>{state.eventNearbyOnly=e.target.checked;renderEvents()};if($('heroMeetingCategory'))$('heroMeetingCategory').onchange=e=>{state.eventCategory=e.target.value;if($('rausoEventCategory'))$('rausoEventCategory').value=e.target.value;rausoSyncFilterTextColors();rausoUpdateQuickPeriodOffers();if(state.tab==='events')renderEvents()};if($('rausoEventReset'))$('rausoEventReset').onclick=()=>{state.eventTime='all';state.eventCategory='all';state.eventOpenOnly=false;state.eventAgeOnly=false;state.eventNearbyOnly=false;state.eventDate='';$('eventDateFilter').value='';saveDiscoverySettings();$('rausoEventTime').value='all';$('rausoEventCategory').value='all';$('rausoEventOpen').checked=false;$('rausoEventAge').checked=false;$('rausoEventNearby').checked=false;if($('heroMeetingCategory'))$('heroMeetingCategory').value='all';renderEvents()};$('refreshEvents').onclick=()=>state.user?loadOutings():showAuth();document.querySelectorAll('[data-meeting-filter]').forEach(b=>b.onclick=()=>{state.meetFilter=b.dataset.meetingFilter;renderMyMeetings()});$('regionSelect').onchange=e=>{state.region=e.target.value;saveDiscoverySettings();state.places=[];state.placesLive=false;renderPlaces();queryPlaces()};$('radiusSelect').onchange=e=>{state.radius=+e.target.value;saveDiscoverySettings();state.places=[];state.placesLive=false;renderPlaces();queryPlaces()};$('eventDateFilter').onchange=e=>{state.eventDate=e.target.value;saveDiscoverySettings();state.eventMode='all';state.eventTime='all';state.eventCategory=state.cat;switchTab('events')};$('placeSearch').oninput=e=>{state.query=e.target.value;renderPlaces()};$('clearSearch').onclick=()=>{$('placeSearch').value='';state.query='';renderPlaces()};$('mapToggle').onclick=showMap;$('categoryStrip').querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>{state.cat=b.dataset.cat;saveDiscoverySettings();document.querySelectorAll('[data-cat]').forEach(x=>x.classList.toggle('selected',x===b));if($('categorySelect'))$('categorySelect').value=state.cat;rausoSyncFilterTextColors();state.places=[];state.placesLive=false;renderPlaces();queryPlaces()});
  $('categorySelect').onchange=e=>{document.querySelector('[data-cat="'+e.target.value+'"]')?.click();rausoSyncFilterTextColors()};
  $('loadPlaces').onclick=queryPlaces;state.places=[];renderPlaces();renderEvents();renderFamily();renderMyMeetings();renderMessages();loadMessageInbox();renderProfile();injectProfileExtras();queryPlaces();if(hasBackend){api.auth.onAuthStateChange((event)=>{if(event==='SIGNED_IN'||event==='SIGNED_OUT')setTimeout(()=>refreshUser().then(()=>{updateOnlinePresence();switchTab(state.tab)}),0)});refreshUser().then(()=>switchTab(state.tab))}
 }

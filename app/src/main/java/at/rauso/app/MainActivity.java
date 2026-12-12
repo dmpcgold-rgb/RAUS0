@@ -133,6 +133,10 @@ public class MainActivity extends Activity {
     Uri uri=request.getUrl();
     // Stay inside RAUSO for local assets and open external venues in the browser.
     if("https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getHost()))return false;
+    if(request.isForMainFrame() && ("tel:133".equals(uri.toString()) || "tel:112".equals(uri.toString()))){
+     try{startActivity(new Intent(Intent.ACTION_DIAL,uri));}catch(ActivityNotFoundException ignored){}
+     return true;
+    }
     if("https".equals(uri.getScheme()) || "http".equals(uri.getScheme())){
      try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException ignored){}
     }

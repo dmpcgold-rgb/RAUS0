@@ -1,0 +1,54 @@
+name: RAUSO signiertes Play-Bundle (nur manuell)
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  sign:
+    # Manually dispatch only the reviewed release branch or main.
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/rauso/release-')
+    environment: rauso-play-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Geprüftes Upload-Zertifikat verwenden
+        env:
+          RAUSO_UPLOAD_STORE_B64: ${{ secrets.RAUSO_UPLOAD_STORE_B64 }}
+          RAUSO_UPLOAD_STORE_PASSWORD: ${{ secrets.RAUSO_UPLOAD_STORE_PASSWORD }}
+          RAUSO_UPLOAD_KEY_ALIAS: ${{ secrets.RAUSO_UPLOAD_KEY_ALIAS }}
+          RAUSO_UPLOAD_KEY_PASSWORD: ${{ secrets.RAUSO_UPLOAD_KEY_PASSWORD }}
+          RAUSO_UPLOAD_CERT_SHA256: ${{ vars.RAUSO_UPLOAD_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          for name in RAUSO_UPLOAD_STORE_B64 RAUSO_UPLOAD_STORE_PASSWORD RAUSO_UPLOAD_KEY_ALIAS RAUSO_UPLOAD_KEY_PASSWORD RAUSO_UPLOAD_CERT_SHA256; do
+            if [[ -z "${!name}" ]]; then echo "::error::Fehlende Signiereinstellung: $name"; exit 1; fi
+          done
+          expected="$(printf '%s' "$RAUSO_UPLOAD_CERT_SHA256" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
+          [[ "$expected" =~ ^[A-F0-9]{64}$ ]]
+          umask 077
+          RAUSO_UPLOAD_STORE="$(mktemp "$RUNNER_TEMP/rauso-upload.XXXXXX")"
+          export RAUSO_UPLOAD_STORE
+          trap 'rm -f -- "$RAUSO_UPLOAD_STORE"' EXIT
+          printf '%s' "$RAUSO_UPLOAD_STORE_B64" | base64 -d > "$RAUSO_UPLOAD_STORE"
+          unset RAUSO_UPLOAD_STORE_B64
+          gradle --no-daemon :app:bundleRelease
+          AAB=app/build/outputs/bundle/release/app-release.aab
+          jarsigner -J-Duser.language=en -verify "$AAB" | grep -Fx 'jar verified.'
+          cert="$(keytool -J-Duser.language=en -printcert -jarfile "$AAB" | awk '/SHA256:/{gsub(/:/,"",$2);print toupper($2)}')"
+          if [[ "$cert" != "$expected" ]]; then echo "::error::Das signierte Bundle hat nicht das erwartete Upload-Zertifikat."; exit 1; fi
+          mkdir -p dist
+          cp "$AAB" dist/RAUSO-Play.aab
+          (cd dist && sha256sum RAUSO-Play.aab > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RAUSO-signiertes-Play-Bundle
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

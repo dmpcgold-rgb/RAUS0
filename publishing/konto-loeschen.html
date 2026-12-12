@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="de-AT">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAUSO-Konto und Daten löschen lassen</title>
+<link rel="stylesheet" href="konto-loeschen.css">
+<main>
+<h1>RAUSO-Konto und Daten löschen lassen</h1>
+<p>Hier kannst du eine Löschung beantragen, auch wenn RAUSO nicht mehr installiert ist. Dein Konto wird nach dem Absenden nicht sofort gelöscht.</p>
+<p id="status" role="status" aria-live="polite">Der Dienst wird geprüft …</p>
+<form id="request" hidden>
+<label>E-Mail-Adresse deines RAUSO-Kontos<input name="email" type="email" autocomplete="username" required></label>
+<label>Passwort<input name="password" type="password" autocomplete="current-password" required></label>
+<label class="confirm"><input name="confirm" type="checkbox" required> Ich möchte mein RAUSO-Konto und die zugehörigen Daten löschen lassen.</label>
+<button>Löschantrag senden</button>
+</form>
+<p id="help" hidden>Kein Zugriff auf dein Konto? <a id="support">RAUSO-Support kontaktieren</a>. Schick niemals ein Passwort oder einen Ausweis per E-Mail.</p>
+</main>
+<script src="config.js"></script>
+<script src="konto-loeschen.js"></script>
+</html>
